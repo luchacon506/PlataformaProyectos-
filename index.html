@@ -446,6 +446,7 @@ td input::placeholder{color:#bbb;font-style:italic}
         <button data-fmt="pdf">PDF (con ajuste de página)</button>
         <button data-fmt="doc">DOC</button>
         <button data-fmt="xls">XLS</button>
+        <button data-fmt="pptx">PPTX</button>
       </div>
     </div>
     <button class="btn btn-archive" id="btnArchived" style="margin-left:auto" title="Ver proyectos archivados">📁 Archivado</button>
@@ -4430,7 +4431,7 @@ function buildEtapasTableForPPTX(project, BLUE, WHITE){
     const pesoActual = et.weight > 0 ? (et.weight * progress / 100).toFixed(2) : '—';
     rows.push([FASE_LABEL[fase], et.label, et.weight > 0 ? et.weight+'%' : '—', pesoActual, fmtDate(d.inicioProg), fmtDate(d.finProg), fmtDate(d.inicioReal), fmtDate(d.finReal), progress+'%']);
   }
-  if (!has) rows.push([{text:'Sin etapas activas', options:{colspan:9, align:'center', italic:true, color:'888888'}},{},{},{},{},{},{},{},{}]);
+  if (!has) rows.push([{text:'Sin etapas activas', options:{colspan:9, align:'center', italic:true, color:'888888'}}]);
   return rows;
 }
 function buildFinancieroTableForPPTX(project, BLUE, WHITE, tot, landTotal, global, info){
@@ -4685,7 +4686,7 @@ async function addProjectSlidesToPPTX(pptx, project){
     { text:'Correo', options:{bold:true, fill:BLUE, color:WHITE} }
   ]];
   if ((!team.internos || team.internos.length === 0) && (!team.externos || team.externos.length === 0)){
-    teamRows.push([{ text:'—', options:{align:'center', italic:true, color:'888888'} },{ text:'Sin responsables registrados', options:{italic:true, color:'888888', colspan:2} },{ text:'—', options:{} },{ text:'—', options:{} }]);
+     teamRows.push([{ text:'—', options:{align:'center', italic:true, color:'888888'} },{ text:'Sin responsables registrados', options:{italic:true, color:'888888', colspan:3} }]);
   } else {
     (team.internos || []).forEach(r => teamRows.push([{ text:'Interno', options:{bold:true, color:'1B294E'} },{ text:r.nombre||'—', options:{} },{ text:r.responsabilidad||'—', options:{} },{ text:r.email||'—', options:{} }]));
     (team.externos || []).forEach(r => teamRows.push([{ text:'Externo', options:{bold:true, color:'856404'} },{ text:r.nombre||'—', options:{} },{ text:r.responsabilidad||'—', options:{} },{ text:r.email||'—', options:{} }]));
@@ -4770,6 +4771,9 @@ async function exportPPTXBulk(projects){
     let cover = pptx.addSlide();
     cover.background = { color: '1B294E' };
     cover.addShape(pptx.ShapeType.rect, { x:0.5, y:1.7, w:3, h:0.06, fill:{color:'C9AD6E'}, line:{color:'C9AD6E'} });
+        if (AYA_LOGO_BASE64){
+      try { cover.addImage({ data: AYA_LOGO_BASE64, x:11.3, y:0.5, w:1.6, h:0.65, sizing:{type:'contain', w:1.6, h:0.65} }); } catch(e){}
+    }
     cover.addText('UEN Programación y Control', { x:0.5, y:2.0, w:12, h:0.5, fontSize:20, color:'C9AD6E', bold:true });
     cover.addText('Portafolio de Proyectos', { x:0.5, y:2.6, w:12, h:1.2, fontSize:40, color:'FFFFFF', bold:true });
     cover.addText('Instituto Costarricense de Acueductos y Alcantarillados', { x:0.5, y:4.0, w:12, h:0.5, fontSize:14, color:'CCCCCC' });
