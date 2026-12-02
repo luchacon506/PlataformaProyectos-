@@ -4385,8 +4385,25 @@ async function exportXLSBulk(projects){
   });
   XLSX.writeFile(wb, 'Portafolio_Proyectos_AYA.xlsx');
 }
-
-async function addImageProportional(slide, imgData, x, y, maxW, maxH){
+function normalizePPTXImage(dataUrl){
+  return new Promise(resolve => {
+    if (/^data:image\/(png|jpeg|jpg);base64,/i.test(dataUrl || '')) return resolve(dataUrl);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const c = document.createElement('canvas');
+        c.width = img.naturalWidth || 800; c.height = img.naturalHeight || 600;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+        ctx.drawImage(img, 0, 0);
+        resolve(c.toDataURL('image/jpeg', 0.9));
+      } catch(e){ resolve(dataUrl); }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+async function addImageProportional(slide, imgData, x, y, maxW, maxH){   imgData = await normalizePPTXImage(imgData);
   const dims = await getImageDimensions(imgData);
   const ratio = dims.w / dims.h;
   let w = maxW, h = w / ratio;
@@ -4396,7 +4413,7 @@ async function addImageProportional(slide, imgData, x, y, maxW, maxH){
   catch(e){ console.warn('No se pudo agregar imagen al PPTX:', e); }
   return { x: offsetX, y: offsetY, w, h };
 }
-async function addImageAt50PercentArea(slide, imgData, x, y, maxW, maxH){
+async function addImageAt50PercentArea(slide, imgData, x, y, maxW, maxH){   imgData = await normalizePPTXImage(imgData);
   const dims = await getImageDimensions(imgData);
   const ratio = dims.w / dims.h;
   const SLIDE_W = 13.333, SLIDE_H = 7.5;
@@ -4510,7 +4527,7 @@ function addPPTXStandardHeader(slide, project, pptx, BLUE, GOLD, WHITE){
   });
 }
 
-async function addProjectSlidesToPPTX(pptx, project){
+async function addProjectSlidesToPPTX(pptx, project){   project = JSON.parse(JSON.stringify(project, (k, v) =>     (typeof v === 'string' && k !== 'mapImage')       ? v.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')       : v));   delete project.history;
   const BLUE = '1B294E', GOLD = 'C9AD6E', WHITE = 'FFFFFF', LIGHT = 'F5F6FA', GRAY = '666666', DARK = '002060';
   const tot = getFinancialManualTotals(project);
   const ejecTotal = getEjecucionTotal(project);
