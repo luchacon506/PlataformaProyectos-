@@ -632,7 +632,7 @@ function loadScript(src){
 async function ensureExportLibs(format){
   const libs = {
     pptx: 'https://cdn.jsdelivr.net/npm/pptxgenjs@3.12.0/dist/pptxgen.bundle.js',
-    xls:  'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js',
+    xls:  'https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js',
     pdf:  'https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js'
   };
   if (format === 'pptx') await loadScript(libs.pptx);
@@ -4348,160 +4348,312 @@ async function exportDOCBulk(projects){
 
 function safeSheet(s){ return (s||'').replace(/[\\\/\?\*\[\]:]/g,'').slice(0,31) || 'Sheet'; }
 
-function addProjectConsolidatedSheet(wb, project, prefix=''){
-  const tot = getFinancialManualTotals(project);
-  const ejecTotal = getEjecucionTotal(project);
-  const landTotal = getLandTotal(project);
-  const landNC = getLandNonComputableTotal(project);
-  const spi = calcSPI(project);
-  const info = getFinancialViewInfo(project);
-  const years = info.years;
-  const currents = getCurrentEtapas(project);
-  const loc = locationsToString(project);
-  const rows = [];
-  rows.push(['DATOS GENERALES']);
-  if (project.archived) rows.push(['ESTADO', `ARCHIVADO — ${fmtDateTime(project.archivedAt)} por ${project.archivedBy || '—'}`]);
-  rows.push(['Nombre', project.name || '—']);
-  rows.push(['BPIP', project.bpip || '—']);
-  rows.push(['Categoría', project.categoria || '—']);
-  rows.push(['Última aprobación MIDEPLAN', project.mideplanDate ? fmtDate(project.mideplanDate) : '—']);
-  rows.push(['Líder', project.leader || '—']);
-  rows.push(['Ubicaciones', loc || '—']);
-  rows.push(['Coordenadas CRTM 05', `X: ${project.coordX || '—'} / Y: ${project.coordY || '—'}`]);
-  rows.push(['Código del Sistema', project.codigoSistema || '—']);
-  rows.push(['Población Beneficiada', Number(project.poblacionBeneficiada)||0]);
-  rows.push(['Fecha de registro', project.createdAt || '—']);
-  if (project.createdBy) rows.push(['Creado por', project.createdBy]);
-  rows.push(['Última Actualización', fmtDateTime(project.updatedAt)]);
-  if (project.lastModifiedBy) rows.push(['Última modificación por', project.lastModifiedBy]);
-  rows.push(['Descripción', project.description || '—']);
-  rows.push(['Componentes', project.components || '—']);
-  if (project.requiereSC){
-    rows.push([]);
-    rows.push(['SOLICITUD DE CAMBIO']);
-    rows.push(['Estado', project.scEstado || 'Requiere SC']);
-    if ((project.scRegistros||[]).length > 0){
-      rows.push(['Consecutivo','Fecha Aprobación','Registrado']);
-      project.scRegistros.forEach(r => rows.push([r.consecutivo||'—', fmtDate(r.fecha), fmtDateTime(r.fechaRegistro)]));
-    } else {
-      rows.push(['Sin SC aprobadas registradas']);
-    }
+/* ===== Exportación Excel (ExcelJS): azul, dorado y blanco ===== */
+const XC = { azul:'FF0B2A5B', azul2:'FF1F4E8C', azulClaro:'FFEAF1FB', oro:'FFC9A227', oroClaro:'FFFBF3D9', blanco:'FFFFFFFF', texto:'FF1A2233', borde:'FFD8C17A' };
+const XL_MONEY = '#,##0;-#,##0;"-"';
+const xFill = c => ({ type:'pattern', pattern:'solid', fgColor:{ argb:c } });
+const xLine = (c=XC.borde, style='thin') => ({ style, color:{ argb:c } });
+const xBox = () => ({ top:xLine(), left:xLine(), bottom:xLine(), right:xLine() });
+const xBar = pct => { const n = Math.max(0, Math.min(10, Math.round(pct/10))); return '■'.repeat(n) + '□'.repeat(10-n); };
+
+function xLines(value, width){
+  const s = value && typeof value === 'object' ? String(value.text ?? value.result ?? '') : String(value ?? '');
+  const per = Math.max(1, Math.floor(width * 1.05));
+  return s.split('\n').reduce((n,p) => n + Math.max(1, Math.ceil(p.length / per)), 0);
+}
+function xStyle(cell, o={}){
+  cell.font = { name:'Arial', size:o.size||10, bold:!!o.bold, italic:!!o.italic, color:{ argb:o.color||XC.texto } };
+  cell.alignment = { wrapText:true, vertical:'middle', horizontal:o.align||'left', indent:(o.align&&o.align!=='left')?0:1 };
+  if (o.fill) cell.fill = xFill(o.fill);
+  if (o.border !== false) cell.border = xBox();
+  if (o.fmt) cell.numFmt = o.fmt;
+}
+/* Escribe una fila de bloques [valor, columnas, estilo] a partir de la columna B y ajusta el alto */
+function xRow(ws, r, parts, minH=20){
+  let col = 2, h = minH;
+  parts.forEach(([value, span, style={}]) => {
+    const cell = ws.getCell(r, col);
+    let width = 0;
+    for (let c = col; c < col+span; c++){ width += ws.getColumn(c).width; xStyle(ws.getCell(r,c), style); }
+    cell.value = value;
+    if (span > 1) ws.mergeCells(r, col, r, col+span-1);
+    const size = style.size || 10;
+    h = Math.max(h, xLines(value, width * 10 / size) * size * 1.4 + 7);
+    col += span;
+  });
+  ws.getRow(r).height = Math.min(h, 409);
+}
+function xUniqueName(wb, base){
+  const clean = safeSheet(base).trim() || 'Proyecto';
+  let name = clean, i = 2;
+  while (wb.worksheets.some(w => w.name.toLowerCase() === name.toLowerCase())){
+    const suf = ' (' + (i++) + ')';
+    name = clean.slice(0, 31 - suf.length) + suf;
   }
-  rows.push([]);
-  rows.push(['INDICADORES']);
-  rows.push(['SPI', spi === null ? 'N/D' : spi.toFixed(2)]);
-  rows.push(['Avance Global (%)', getAvanceGlobal(project).toFixed(2)]);
-  rows.push(['Avance ' + AVANCE_HITOS_LABEL + ' (%)', getAvancePerfilToDiseno(project).toFixed(2)]);
-  rows.push(['Monto Obras', getMontoObras(project)]);
-  rows.push(['Monto Terrenos (computable)', landTotal]);
-  rows.push(['Monto Global', getMontoGlobal(project)]);
-  if (landNC > 0) rows.push(['Excluido Convenio/Donación', landNC]);
-  rows.push(['Etapas actuales', currents.map(c => FASE_LABEL[c.fase]+' / '+c.label+' ('+c.progress+'%)').join('; ') || '—']);
-  rows.push([]);
-  rows.push(['ESTADO Y META ANUAL']);
-  rows.push(['Estado del Proyecto', project.estadoProyecto || '—']);
-  rows.push(['Meta Anual', project.metaAnual || '—']);
-  rows.push([]);
-  rows.push(['ETAPAS Y CRONOGRAMA']);
-  rows.push(['Fase','Etapa','Peso (%)','Peso Actual','Inicio Prog.','Fin Prog.','Inicio Real','Fin Real','% Avance']);
+  return name;
+}
+const xPage = landscape => ({ orientation: landscape?'landscape':'portrait', fitToPage:true, fitToWidth:1, fitToHeight:0, paperSize:1, horizontalCentered:true, margins:{ left:0.3, right:0.3, top:0.4, bottom:0.4, header:0.2, footer:0.2 } });
+
+/* ---------- Ficha de proyecto ---------- */
+function addProjectCard(wb, project, sheetName){
+  const ws = wb.addWorksheet(sheetName, { views:[{ showGridLines:false }], properties:{ tabColor:{ argb:XC.oro } }, pageSetup:xPage(true) });
+  [2,18,26,16,16,16,16,16,16,18,2].forEach((w,i) => ws.getColumn(i+1).width = w);
+  let r = 2;
+  const add = (parts, minH) => xRow(ws, r++, parts, minH);
+  const gap = () => { ws.getRow(r++).height = 10; };
+  const title = t => { gap(); add([[t, 9, { fill:XC.azul, color:XC.blanco, bold:true, size:11, border:false }]], 24);
+    for (let c=2; c<=10; c++) ws.getCell(r-1,c).border = { bottom:xLine(XC.oro,'medium') }; };
+  const head = cols => add(cols.map(([t,s]) => [t, s, { fill:XC.oroClaro, color:XC.azul, bold:true, align:'center' }]), 22);
+  let zebra = 0;
+  const line = cols => { const fill = (zebra++ % 2) ? XC.azulClaro : XC.blanco;
+    add(cols.map(([v,s,o={}]) => [v, s, { fill, ...o }])); };
+  const empty = (t='Sin registros') => add([[t, 9, { italic:true, color:'FF6B7280', align:'center' }]]);
+  const pair = (l1,v1,l2,v2) => {
+    const L = { fill:XC.azulClaro, color:XC.azul, bold:true };
+    if (l2 === undefined) add([[l1,1,L],[v1,8]]);
+    else add([[l1,1,L],[v1,3],[l2,2,L],[v2,3]]);
+  };
+  const money = { fmt:XL_MONEY, align:'right' };
+
+  const spi = calcSPI(project);
+  const avance = getAvanceGlobal(project);
+  add([[project.name || 'Proyecto', 9, { fill:XC.azul, color:XC.blanco, bold:true, size:18, align:'center', border:false }]], 46);
+  add([[`BPIP ${project.bpip || '—'}   •   ${project.categoria || 'Sin categoría'}   •   Líder: ${project.leader || '—'}`, 9, { fill:XC.oro, color:XC.azul, bold:true, size:11, align:'center', border:false }]], 24);
+  if (project.archived) add([[`ARCHIVADO — ${fmtDateTime(project.archivedAt)} por ${project.archivedBy || '—'}`, 9, { fill:XC.oroClaro, bold:true, align:'center' }]]);
+  gap();
+  const K = { fill:XC.azulClaro, color:XC.azul2, bold:true, size:9, align:'center' };
+  const V = { color:XC.azul, bold:true, size:18, align:'center' };
+  add([['AVANCE GLOBAL',2,K],['SPI',2,K],['MONTO GLOBAL',3,K],['POBLACIÓN BENEFICIADA',2,K]], 20);
+  add([[avance/100,2,{...V, fmt:'0.0%'}],[spi===null?'N/D':Number(spi.toFixed(2)),2,{...V, fmt:'0.00'}],[getMontoGlobal(project),3,{...V, fmt:XL_MONEY}],[Number(project.poblacionBeneficiada)||0,2,{...V, fmt:'#,##0'}]], 34);
+  add([[xBar(avance),2,{ color:XC.oro, size:13, align:'center' }],[spi===null?'Sin dato':spi>=1?'En plazo':spi>=0.9?'Atención':'Atrasado',2,{ align:'center', bold:true, fill:(spi!==null&&spi<0.9)?XC.oroClaro:XC.blanco }],
+       [`Obras ${getMontoObras(project).toLocaleString('es-CR')}  •  Terrenos ${getLandTotal(project).toLocaleString('es-CR')}`,3,{ align:'center', size:9 }],['habitantes',2,{ align:'center', size:9 }]], 22);
+
+  title('DATOS GENERALES');
+  pair('Estado', project.estadoProyecto || '—', 'Meta anual', project.metaAnual || '—');
+  pair('Código del sistema', project.codigoSistema || '—', 'Última aprobación MIDEPLAN', project.mideplanDate ? fmtDate(project.mideplanDate) : '—');
+  pair('Coordenadas CRTM 05', `X: ${project.coordX || '—'} / Y: ${project.coordY || '—'}`, 'Fecha de registro', project.createdAt || '—');
+  pair('Creado por', project.createdBy || '—', 'Última actualización', fmtDateTime(project.updatedAt) + (project.lastModifiedBy ? ' · ' + project.lastModifiedBy : ''));
+  pair('Ubicaciones', locationsToString(project) || '—');
+  pair('Descripción', project.description || '—');
+  pair('Componentes', project.components || '—');
+  pair('Avance ' + AVANCE_HITOS_LABEL, getAvancePerfilToDiseno(project).toFixed(2) + ' %');
+  pair('Etapas actuales', getCurrentEtapas(project).map(c => FASE_LABEL[c.fase]+' / '+c.label+' ('+c.progress+'%)').join('; ') || '—');
+
+  if (project.requiereSC){
+    title('SOLICITUD DE CAMBIO — ' + (project.scEstado || 'Requiere SC'));
+    if ((project.scRegistros||[]).length){
+      head([['Consecutivo',2],['Fecha aprobación',3],['Registrado',4]]); zebra = 0;
+      project.scRegistros.forEach(x => line([[x.consecutivo||'—',2],[fmtDate(x.fecha),3],[fmtDateTime(x.fechaRegistro),4]]));
+    } else empty('Sin SC aprobadas registradas');
+  }
+
+  title('ETAPAS Y CRONOGRAMA');
+  head(['Fase','Etapa','Peso (%)','Peso actual','Inicio prog.','Fin prog.','Inicio real','Fin real','% Avance'].map(t => [t,1])); zebra = 0;
   let hasEtapa = false;
   for (const fase in STAGES) for (const et of STAGES[fase]){
     if (!project.fases?.[fase]) continue;
     const d = project.etapas?.[et.key];
     if (!d?.active) continue;
     hasEtapa = true;
-    const progress = Number(d.progress)||0;
-    const pesoActual = et.weight > 0 ? (et.weight * progress / 100).toFixed(2) : '—';
-    rows.push([FASE_LABEL[fase], et.label, et.weight, pesoActual, fmtDate(d.inicioProg), fmtDate(d.finProg), fmtDate(d.inicioReal), fmtDate(d.finReal), progress]);
+    const prog = Number(d.progress)||0, c = { align:'center' };
+    line([[FASE_LABEL[fase],1],[et.label,1],[et.weight,1,c],[et.weight>0 ? Number((et.weight*prog/100).toFixed(2)) : '—',1,c],
+      [fmtDate(d.inicioProg),1,c],[fmtDate(d.finProg),1,c],[fmtDate(d.inicioReal),1,c],[fmtDate(d.finReal),1,c],
+      [prog/100,1,{ align:'center', bold:true, fmt:'0%', ...(prog>=100?{ fill:XC.oroClaro }:{}) }]]);
   }
-  if (!hasEtapa) rows.push(['Sin etapas activas','','','','','','','','']);
-  rows.push([]);
-  rows.push(['DIFICULTADES']); rows.push(['Descripción','Prioridad']);
-  if (!project.difficulties?.length) rows.push(['Sin registros','']); else project.difficulties.forEach(d => rows.push([d.desc||'—', d.priority||'—']));
-  rows.push([]);
-  rows.push(['ACTIVIDADES CRÍTICAS']); rows.push(['Descripción','Prioridad']);
-  if (!project.activities?.length) rows.push(['Sin registros','']); else project.activities.forEach(d => rows.push([d.desc||'—', d.priority||'—']));
-  rows.push([]);
-  rows.push(['ACTIVIDADES PROGRAMADAS']);
-  const pa = project.programmedActivities || { current: [], next: [] };
-  rows.push(['Actividades del Mes']); rows.push(['Descripción','Responsable','Estado']);
-  if (!pa.current?.length) rows.push(['Sin registros','','']); else pa.current.forEach(a => rows.push([a.desc||'—', a.responsable||'—', a.estado||'—']));
-  rows.push([]);
-  rows.push(['Actividades del Próximo Mes']); rows.push(['Descripción','Responsable']);
-  if (!pa.next?.length) rows.push(['Sin registros','']); else pa.next.forEach(a => rows.push([a.desc||'—', a.responsable||'—']));
-  rows.push([]);
-  rows.push(['EQUIPO DEL PROYECTO']); rows.push(['Tipo', 'Nombre', 'Responsabilidad', 'Correo']);
-  const team = project.team || { internos: [], externos: [] };
-  if (team.internos?.length){ team.internos.forEach(r => rows.push(['Interno', r.nombre || '—', r.responsabilidad || '—', r.email || '—'])); }
-  if (team.externos?.length){ team.externos.forEach(r => rows.push(['Externo', r.nombre || '—', r.responsabilidad || '—', r.email || '—'])); }
-  if (!team.internos?.length && !team.externos?.length) rows.push(['Sin registros','','','']);
-  rows.push([]);
-  rows.push(['TERRENOS Y SERVIDUMBRES']); rows.push(['Tipo','Finalidad','Figura','Avalúo','Computa','Fecha Est.','Fecha Real']);
-  if (!project.lands?.length) rows.push(['Sin registros','','','','','','']);
-  else project.lands.forEach(l => rows.push([l.type, l.finalidad||'—', l.figure, Number(l.avaluo)||0, isLandComputable(l) ? 'Sí' : 'No', fmtDate(l.fechaEst), fmtDate(l.fechaReal)]));
-  rows.push(['','','Total Avalúo (todos)', getLandRawTotal(project),'','','']);
-  rows.push(['','','Total Computable', landTotal,'','','']);
-  if (landNC > 0) rows.push(['','','Excluido Conv./Don.', landNC,'','','']);
-  rows.push([]);
-  rows.push(['PROGRAMACIÓN FINANCIERA']);
-  if (years.length === 0){ rows.push(['Sin programación financiera registrada']); }
-  else {
-    const headerRow = ['Fondo / Año', ...years.map(y => { const isAgg = info.hasAggregation && y === info.cutoff; return isAgg ? `${y} *` : `${y}`; }), 'TOTAL'];
-    rows.push(headerRow);
-    FUNDS.forEach(f => { const row = [f.label]; years.forEach(y => row.push(fundForYearView(project, y, f.key, info))); row.push(tot[f.key]); rows.push(row); });
-    if (ejecTotal > 0){
-      const ejecRowXls = [getEjecucionFundArrowLabel(project)];
-      years.forEach(y => ejecRowXls.push(getEjecucionForYearView(project, y, info)));
-      ejecRowXls.push(ejecTotal);
-      rows.push(ejecRowXls);
-    }
-    const landRow = [getTerrenosFundArrowLabel()];
-    years.forEach(y => landRow.push(landForYearView(project, y, info)));
-    landRow.push(landTotal);
-    rows.push(landRow);
-    const totRow = ['Total por año'];
-    years.forEach(y => { const manual = FUNDS.reduce((s,f) => s + fundForYearView(project, y, f.key, info), 0); totRow.push(manual + getEjecucionForYearView(project, y, info) + landForYearView(project, y, info)); });
-    totRow.push(tot.total + ejecTotal + landTotal);
-    rows.push(totRow);
-    if (info.hasAggregation){ rows.push([`* El año ${info.cutoff} incluye montos de años anteriores: ${info.aggregated.join(', ')}`]); }
+  if (!hasEtapa) empty('Sin etapas activas');
+
+  [['DIFICULTADES', project.difficulties], ['ACTIVIDADES CRÍTICAS', project.activities]].forEach(([t, list]) => {
+    title(t);
+    if (!list?.length) return empty();
+    head([['Descripción',7],['Prioridad',2]]); zebra = 0;
+    list.forEach(d => line([[d.desc||'—',7],[d.priority||'—',2,{ align:'center', bold:true }]]));
+  });
+
+  const pa = project.programmedActivities || { current:[], next:[] };
+  title('ACTIVIDADES DEL MES');
+  if (!pa.current?.length) empty(); else { head([['Descripción',6],['Responsable',2],['Estado',1]]); zebra = 0;
+    pa.current.forEach(a => line([[a.desc||'—',6],[a.responsable||'—',2],[a.estado||'—',1,{ align:'center' }]])); }
+  title('ACTIVIDADES DEL PRÓXIMO MES');
+  if (!pa.next?.length) empty(); else { head([['Descripción',6],['Responsable',3]]); zebra = 0;
+    pa.next.forEach(a => line([[a.desc||'—',6],[a.responsable||'—',3]])); }
+
+  title('EQUIPO DEL PROYECTO');
+  const team = project.team || {};
+  const people = [...(team.internos||[]).map(p=>['Interno',p]), ...(team.externos||[]).map(p=>['Externo',p])];
+  if (!people.length) empty(); else { head([['Tipo',1],['Nombre',2],['Responsabilidad',4],['Correo',2]]); zebra = 0;
+    people.forEach(([t,p]) => line([[t,1],[p.nombre||'—',2],[p.responsabilidad||'—',4],[p.email||'—',2]])); }
+
+  title('TERRENOS Y SERVIDUMBRES');
+  if (!project.lands?.length) empty(); else {
+    head([['Tipo',1],['Finalidad',2],['Figura',1],['Avalúo',1],['Computa',1],['Fecha est.',1],['Fecha real',2]]); zebra = 0;
+    const first = r;
+    project.lands.forEach(l => line([[l.type||'—',1],[l.finalidad||'—',2],[l.figure||'—',1],[Number(l.avaluo)||0,1,money],[isLandComputable(l)?'Sí':'No',1,{ align:'center' }],[fmtDate(l.fechaEst),1],[fmtDate(l.fechaReal),2]]));
+    const T = { fill:XC.oroClaro, bold:true };
+    add([['Total avalúo (todos)',4,T],[{ formula:`SUM(F${first}:F${r-1})`, result:getLandRawTotal(project) },1,{...T,...money}],['',4,T]]);
+    add([['Total computable',4,T],[getLandTotal(project),1,{...T,...money}],['',4,T]]);
   }
-  const ws = XLSX.utils.aoa_to_sheet(rows);
-  ws['!cols'] = [{wch:28},{wch:24},{wch:14},{wch:14},{wch:14},{wch:14},{wch:14},{wch:14},{wch:12}];
-  const base = (prefix ? prefix + ' - ' : '') + (project.name || 'Proyecto');
-  XLSX.utils.book_append_sheet(wb, ws, safeSheet(base));
+
+  title('PROGRAMACIÓN FINANCIERA');
+  const info = getFinancialViewInfo(project);
+  if (!info.years.length) empty('Sin programación financiera registrada'); else {
+    const hasEjec = getEjecucionTotal(project) > 0;
+    head([['Año',1], ...FUNDS.map(f => [f.label,1]), [hasEjec ? getEjecucionFundArrowLabel(project) : 'Ejecución',1], [getTerrenosFundArrowLabel(),1], ['Total',2]]); zebra = 0;
+    const first = r;
+    info.years.forEach(y => {
+      const vals = [...FUNDS.map(f => Number(fundForYearView(project,y,f.key,info))||0), Number(getEjecucionForYearView(project,y,info))||0, Number(landForYearView(project,y,info))||0];
+      line([[(info.hasAggregation && y===info.cutoff) ? `${y} *` : String(y),1,{ bold:true, align:'center' }],
+        ...vals.map(v => [v,1,money]),
+        [{ formula:`SUM(C${r}:H${r})`, result:vals.reduce((a,b)=>a+b,0) },2,{...money, bold:true }]]);
+    });
+    const last = r - 1;
+    const T = { fill:XC.oro, color:XC.azul, bold:true };
+    const sum = col => { let s = 0; for (let i=first;i<=last;i++){ const v = ws.getCell(`${col}${i}`).value; s += typeof v === 'object' ? v.result : v; } return { formula:`SUM(${col}${first}:${col}${last})`, result:s }; };
+    add([['TOTAL',1,T], ...['C','D','E','F','G','H'].map(c => [sum(c),1,{...T,...money}]), [sum('I'),2,{...T,...money}]], 24);
+    if (info.hasAggregation) add([[`* El año ${info.cutoff} incluye montos de años anteriores: ${info.aggregated.join(', ')}`,9,{ italic:true, size:9, border:false }]]);
+  }
+  ws.pageSetup.printArea = `A1:K${r}`;
+  return ws;
+}
+
+/* ---------- Gráficos (imagen dibujada en canvas) ---------- */
+function xChart(title, data, { percent=false } = {}){
+  const W = 1000, rowH = 34, top = 64, H = top + Math.max(1,data.length)*rowH + 20;
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const g = cv.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0,0,W,H);
+  g.fillStyle = '#0B2A5B'; g.fillRect(0,0,W,46);
+  g.fillStyle = '#C9A227'; g.fillRect(0,46,W,4);
+  g.textBaseline = 'middle'; g.font = 'bold 20px Arial'; g.fillStyle = '#fff'; g.fillText(title, 16, 24);
+  const max = percent ? 100 : Math.max(1, ...data.map(d => d.value));
+  const x0 = 330, wMax = 500;
+  data.forEach((d,i) => {
+    const y = top + i*rowH;
+    let label = String(d.label); g.font = '15px Arial';
+    while (g.measureText(label).width > x0-30 && label.length > 4) label = label.slice(0,-2) + '…';
+    g.fillStyle = '#1A2233'; g.textAlign = 'right'; g.fillText(label, x0-12, y+11); g.textAlign = 'left';
+    g.fillStyle = '#EAF1FB'; g.fillRect(x0, y, wMax, 22);
+    const w = wMax * Math.min(1, d.value/max);
+    g.fillStyle = i % 2 ? '#C9A227' : '#1F4E8C'; g.fillRect(x0, y, w, 22);
+    g.fillStyle = '#0B2A5B'; g.font = 'bold 14px Arial';
+    g.fillText(percent ? d.value.toFixed(1)+' %' : Math.round(d.value).toLocaleString('es-CR'), x0+wMax+10, y+11);
+  });
+  return { base64: cv.toDataURL('image/png'), width:W, height:H };
+}
+
+/* ---------- Libros ---------- */
+async function ensureExcelJS(){
+  try { await ensureExportLibs('xls'); return true; }
+  catch(err){ alert('No se pudo cargar la librería XLS. Verifique su conexión e intente de nuevo.'); return false; }
+}
+async function xDownload(wb, filename){
+  const buf = await wb.xlsx.writeBuffer();
+  downloadBlob(new Blob([buf], { type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), filename);
 }
 async function exportXLS(project){
-  try { await ensureExportLibs('xls'); }
-  catch(err){ alert('No se pudo cargar la librería XLS. Verifique su conexión e intente de nuevo.'); return; }
-  const wb = XLSX.utils.book_new();
-  addProjectConsolidatedSheet(wb, project, '');
-  XLSX.writeFile(wb, safeName(project.name) + '.xlsx');
+  if (!(await ensureExcelJS())) return;
+  try {
+    const wb = new ExcelJS.Workbook();
+    addProjectCard(wb, project, xUniqueName(wb, project.bpip || project.name || 'Proyecto'));
+    await xDownload(wb, safeName(project.name) + '.xlsx');
+  } catch(e){ console.error(e); alert('Error al exportar XLS: ' + (e.message || e)); }
 }
 async function exportXLSBulk(projects){
-  try { await ensureExportLibs('xls'); }
-  catch(err){ alert('No se pudo cargar la librería XLS. Verifique su conexión e intente de nuevo.'); return; }
-  const wb = XLSX.utils.book_new();
-  const resumen = [['Proyecto','BPIP','Categoría','Código Sistema','Población Beneficiada','Líder','Ubicaciones','Etapa Actual','Avance (%)','SPI','Monto Obras','Monto Terrenos (computable)','Monto Global','SC Estado','SC Consecutivos','Archivado','Archivado Por','Archivado En']];
-  projects.forEach(p => {
-    const currents = getCurrentEtapas(p);
-    const spi = calcSPI(p);
-    resumen.push([p.name, p.bpip, p.categoria||'', p.codigoSistema||'', Number(p.poblacionBeneficiada)||0, p.leader, locationsToString(p),
-      currents.map(c => FASE_LABEL[c.fase]+'/'+c.label).join(' + ') || '—',
-      getAvanceGlobal(p).toFixed(2), spi===null?'N/D':spi.toFixed(2),
-      getMontoObras(p), getLandTotal(p), getMontoGlobal(p),
-      p.requiereSC ? (p.scEstado||'Requiere SC') : '',
-      (p.scRegistros||[]).map(r => r.consecutivo).join(', '),
-      p.archived?'Sí':'No', p.archivedBy||'', fmtDateTime(p.archivedAt)]);
-  });
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(resumen), 'Resumen Portafolio');
-  const nameCount = {};
-  projects.forEach(p => {
-    let prefix = (p.bpip || 'Proy').slice(0, 18);
-    if (nameCount[prefix]) prefix += ' ' + (++nameCount[prefix]);
-    else nameCount[prefix] = 1;
-    addProjectConsolidatedSheet(wb, p, prefix);
-  });
-  XLSX.writeFile(wb, 'Portafolio_Proyectos_AYA.xlsx');
+  if (!(await ensureExcelJS())) return;
+  try {
+    const wb = new ExcelJS.Workbook();
+    const sorted = [...projects].sort((a,b) => (!!a.archived - !!b.archived)
+      || String(a.categoria||'').localeCompare(String(b.categoria||''),'es')
+      || getAvanceGlobal(b) - getAvanceGlobal(a));
+
+    const res = wb.addWorksheet('Resumen Portafolio', { views:[{ state:'frozen', xSplit:2, ySplit:3, showGridLines:false }], properties:{ tabColor:{ argb:XC.azul } }, pageSetup:xPage(true) });
+    const ana = wb.addWorksheet('Análisis', { views:[{ showGridLines:false }], properties:{ tabColor:{ argb:XC.azul } }, pageSetup:xPage(false) });
+    const names = sorted.map(p => {
+      const n = xUniqueName(wb, p.bpip || p.name || 'Proyecto');
+      addProjectCard(wb, p, n);
+      return n;
+    });
+
+    const cols = [['BPIP',14],['Nombre del proyecto',62],['Categoría',20],['Código Sistema',16],['Población Beneficiada',15],['Líder',24],['Ubicaciones',36],['Etapa Actual',32],['Avance',10],['Progreso',17],['SPI',8],['Monto Obras',18],['Monto Terrenos (computable)',18],['Monto Global',19],['SC Estado',18],['SC Consecutivos',18],['Archivado',11],['Archivado Por',18],['Archivado En',18]];
+    cols.forEach(([,w],i) => res.getColumn(i+1).width = w);
+    res.mergeCells('A1:S1'); res.getCell('A1').value = 'PORTAFOLIO DE PROYECTOS — AyA';
+    xStyle(res.getCell('A1'), { fill:XC.azul, color:XC.blanco, bold:true, size:18, border:false }); res.getRow(1).height = 38;
+    res.mergeCells('A2:S2'); res.getCell('A2').value = `UEN Programación y Control   •   ${sorted.length} proyectos   •   Generado el ${new Date().toLocaleDateString('es-CR')}   •   Ordenado por categoría y avance. Clic en el BPIP para abrir su ficha.`;
+    xStyle(res.getCell('A2'), { fill:XC.oro, color:XC.azul, bold:true, border:false }); res.getRow(2).height = 22;
+    cols.forEach(([t],i) => { const c = res.getRow(3).getCell(i+1); c.value = t; xStyle(c, { fill:XC.azul2, color:XC.blanco, bold:true, align:'center' }); });
+    res.getRow(3).height = 34;
+
+    sorted.forEach((p,idx) => {
+      const spi = calcSPI(p), av = getAvanceGlobal(p), r = idx + 4;
+      const vals = [{ text:String(p.bpip||'—'), hyperlink:`#'${names[idx].replace(/'/g,"''")}'!A1` }, p.name||'—', p.categoria||'Sin categoría', p.codigoSistema||'', Number(p.poblacionBeneficiada)||0, p.leader||'', locationsToString(p),
+        getCurrentEtapas(p).map(c => FASE_LABEL[c.fase]+'/'+c.label).join(' + ') || '—', av/100, xBar(av), spi===null?'N/D':Number(spi.toFixed(2)),
+        getMontoObras(p), getLandTotal(p), getMontoGlobal(p), p.requiereSC ? (p.scEstado||'Requiere SC') : '',
+        (p.scRegistros||[]).map(x => x.consecutivo).join(', '), p.archived?'Sí':'No', p.archivedBy||'', p.archivedAt ? fmtDateTime(p.archivedAt) : ''];
+      const row = res.getRow(r); let h = 30;
+      vals.forEach((v,i) => {
+        const c = row.getCell(i+1); c.value = v;
+        xStyle(c, { fill: idx%2 ? XC.azulClaro : XC.blanco, align: [0,8,9,10,16].includes(i) ? 'center' : ([4,11,12,13].includes(i) ? 'right' : 'left'),
+          bold: i<2, color: i===0 ? XC.azul2 : (i===9 ? XC.oro : XC.texto), fmt: i===4 ? '#,##0' : i===8 ? '0.0%' : i===10 ? '0.00' : [11,12,13].includes(i) ? XL_MONEY : undefined });
+        h = Math.max(h, xLines(v, cols[i][1]) * 14 + 8);
+      });
+      if (spi !== null && spi < 0.9) row.getCell(11).fill = xFill(XC.oro);
+      row.height = h;
+    });
+    const end = sorted.length + 3, tr = end + 1;
+    if (sorted.length){
+      for (let c=1;c<=19;c++) xStyle(res.getCell(tr,c), { fill:XC.oro, color:XC.azul, bold:true, align:'right' });
+      res.getCell(tr,2).value = 'TOTAL (según filtro)';
+      const tot = (col, L, f, fmt) => { const c = res.getCell(`${L}${tr}`); c.value = { formula:`SUBTOTAL(${f},${L}4:${L}${end})`, result:col }; c.numFmt = fmt; };
+      const s = fn => sorted.reduce((a,p) => a + (Number(fn(p))||0), 0);
+      tot(s(p=>p.poblacionBeneficiada),'E',9,'#,##0');
+      tot(s(getAvanceGlobal)/100/sorted.length,'I',1,'0.0%');
+      tot(s(getMontoObras),'L',9,XL_MONEY); tot(s(getLandTotal),'M',9,XL_MONEY); tot(s(getMontoGlobal),'N',9,XL_MONEY);
+      res.getRow(tr).height = 26;
+      res.autoFilter = { from:'A3', to:`S${end}` };
+    }
+    res.pageSetup.printTitlesRow = '3:3';
+
+    /* Hoja de análisis */
+    [2,32,14,22,18,2].forEach((w,i) => ana.getColumn(i+1).width = w);
+    xRow(ana, 2, [['ANÁLISIS DEL PORTAFOLIO',4,{ fill:XC.azul, color:XC.blanco, bold:true, size:18, align:'center', border:false }]], 38);
+    const H = { fill:XC.oro, color:XC.azul, bold:true, align:'center' };
+    xRow(ana, 4, [['Categoría',1,H],['Proyectos',1,H],['Monto Global',1,H],['Avance promedio',1,H]], 24);
+    const cats = [...new Set(sorted.map(p => p.categoria || 'Sin categoría'))];
+    const rng = L => `'Resumen Portafolio'!$${L}$4:$${L}$${end}`;
+    const byCat = cats.map((cat,i) => {
+      const list = sorted.filter(p => (p.categoria||'Sin categoría') === cat);
+      const monto = list.reduce((a,p) => a+getMontoGlobal(p),0), av = list.reduce((a,p) => a+getAvanceGlobal(p),0)/list.length;
+      const r = 5+i, f = { fill: i%2 ? XC.azulClaro : XC.blanco };
+      xRow(ana, r, [[cat,1,{...f,bold:true}],
+        [{ formula:`COUNTIF(${rng('C')},B${r})`, result:list.length },1,{...f,align:'center'}],
+        [{ formula:`SUMIF(${rng('C')},B${r},${rng('N')})`, result:monto },1,{...f,align:'right',fmt:XL_MONEY}],
+        [{ formula:`IFERROR(AVERAGEIF(${rng('C')},B${r},${rng('I')}),0)`, result:av/100 },1,{...f,align:'center',fmt:'0.0%'}]]);
+      return { label:cat, monto, n:list.length };
+    });
+
+    const stages = {};
+    sorted.forEach(p => { const c = getCurrentEtapas(p); (c.length ? c.map(x=>x.label) : ['Sin etapa']).forEach(k => stages[k] = (stages[k]||0)+1); });
+    const years = {};
+    sorted.forEach(p => { const info = getFinancialViewInfo(p); info.years.forEach(y => {
+      years[y] = (years[y]||0) + FUNDS.reduce((s,f) => s+(Number(fundForYearView(p,y,f.key,info))||0),0) + (Number(getEjecucionForYearView(p,y,info))||0) + (Number(landForYearView(p,y,info))||0);
+    }); });
+    const lbl = p => `${p.bpip||''} ${p.name||''}`.trim();
+    const charts = [
+      xChart('Monto global por categoría', byCat.map(c => ({ label:c.label, value:c.monto })).sort((a,b)=>b.value-a.value)),
+      xChart('Proyectos por etapa actual', Object.entries(stages).map(([label,value]) => ({ label, value })).sort((a,b)=>b.value-a.value)),
+      xChart('Avance global por proyecto (%)', sorted.map(p => ({ label:lbl(p), value:getAvanceGlobal(p) })).sort((a,b)=>b.value-a.value), { percent:true }),
+      xChart('10 proyectos de mayor monto', sorted.map(p => ({ label:lbl(p), value:getMontoGlobal(p) })).sort((a,b)=>b.value-a.value).slice(0,10)),
+      xChart('Programación financiera por año', Object.keys(years).sort().map(y => ({ label:y, value:years[y] })))
+    ];
+    let at = 6 + cats.length;
+    charts.forEach(ch => {
+      const width = 620, height = Math.round(ch.height * width / ch.width);
+      ana.addImage(wb.addImage({ base64:ch.base64, extension:'png' }), { tl:{ col:1, row:at }, ext:{ width, height } });
+      at += Math.ceil(height / 20) + 2;   // filas de 15 pt = 20 px
+    });
+    ana.pageSetup.printArea = `A1:F${at}`;
+
+    await xDownload(wb, 'Portafolio_Proyectos_AYA.xlsx');
+  } catch(e){ console.error(e); alert('Error al exportar portafolio XLS: ' + (e.message || e)); }
 }
 function normalizePPTXImage(dataUrl){
   return new Promise(resolve => {
